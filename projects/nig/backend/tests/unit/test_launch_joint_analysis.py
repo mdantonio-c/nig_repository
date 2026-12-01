@@ -1,6 +1,7 @@
 """J1/J5/J7: launch_joint_analysis runs one homogeneous, typed cohort."""
 
 import inspect
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
@@ -8,8 +9,10 @@ from typing import Any, Dict, List, Optional
 import nig
 import pytest
 import yaml
+from celery.exceptions import Ignore
 from nig.services.joint_analysis import JointAnalysisSelectionError
 from nig.tasks import launch_joint_analysis as task
+from restapi.connectors import celery as celery_connector
 
 JOINT_YAML = Path(nig.__file__).parent / "snakemake" / "joint.yaml"
 
@@ -40,6 +43,7 @@ class Dataset:
         group = SimpleNamespace(uuid="g1")
         self.ownership = Manager(SimpleNamespace(belongs_to=Manager(group)))
         self.job = JobManager()
+        self.status = "COMPLETED"
         self.joint_analysis: Optional[bool] = None
         self.saved = False
         self.omics_output_prefix: Optional[str] = None
@@ -88,6 +92,11 @@ class Env:
                 section[key] = str(self.data) + section[key][len("/data") :]
         (snakemake_dir / "joint.yaml").write_text(yaml.safe_dump(settings))
         self.settings = settings
+        self.result = True
+
+        def run_snakemake(path: Path, **kwargs: Any) -> bool:
+            self.calls.append(dict(kwargs, path=path))
+            return self.result
 
         monkeypatch.setattr(task, "neo4j", SimpleNamespace(get_instance=lambda: self.graph))
         monkeypatch.setattr(task, "DATA_PATH", self.data)
@@ -96,7 +105,7 @@ class Env:
         monkeypatch.setattr(task, "SNAKEMAKE_DIR", snakemake_dir)
         monkeypatch.setattr(task, "genome_joint_enabled", lambda: genome)
         monkeypatch.setattr(
-            task, "snakemake", lambda path, **kwargs: self.calls.append(dict(kwargs, path=path))
+            task, "snakemake", run_snakemake
         )
 
     def run(self, uuids: List[str], study_type: Optional[str]) -> None:
@@ -281,7 +290,8 @@ def test_existing_job_blocks_redelivery_before_any_side_effect(
     monkeypatch.setattr(task, "load_joint_settings", lambda *a: pytest.fail("settings read on redelivery"))
 
     # Missing dataset: the duplicate guard must run before even cohort lookup.
-    env.run(["missing"], "genome")
+    with pytest.raises(RuntimeError, match="already exists"):
+        env.run(["missing"], "genome")
 
     assert len(env.graph.jobs) == existing_count
     assert not env.calls and not env.data.exists()
@@ -300,3 +310,181 @@ def test_second_delivery_does_not_rerun_a_successful_joint(
 
     assert len(env.graph.jobs) == len(env.calls) == len(g1.job.connected) == 1
     assert manifest.read_bytes() == before
+
+
+@pytest.mark.parametrize("study_type", ["exome", "genome"])
+def test_joint_records_success_without_changing_dataset_status(
+    tmp_path: Path, monkeypatch: Any, study_type: str
+) -> None:
+    dataset = (
+        exome_dataset(tmp_path, "d1", ["S1"])
+        if study_type == "exome"
+        else genome_dataset(tmp_path, "d1")
+    )
+    env = Env(tmp_path, monkeypatch, [dataset], genome=True)
+
+    env.run(["d1"], study_type)
+
+    (job,) = env.graph.jobs
+    assert job.status == "COMPLETED"
+    assert job.error_message is None
+    assert dataset.status == "COMPLETED"
+
+
+@pytest.mark.parametrize("study_type", ["exome", "genome"])
+def test_false_result_records_failure_and_blocks_a_second_execution(
+    tmp_path: Path, monkeypatch: Any, study_type: str
+) -> None:
+    dataset = (
+        exome_dataset(tmp_path, "d1", ["S1"])
+        if study_type == "exome"
+        else genome_dataset(tmp_path, "d1")
+    )
+    env = Env(tmp_path, monkeypatch, [dataset], genome=True)
+    env.result = False
+
+    with pytest.raises(RuntimeError, match="requires manual recovery"):
+        env.run(["d1"], study_type)
+
+    (job,) = env.graph.jobs
+    assert job.status == "ERROR"
+    assert "Snakemake" in job.error_message
+    assert dataset.status == "COMPLETED"
+    assert dataset.joint_analysis is True  # historical launch flag, not success
+    before = {p: p.read_bytes() for p in env.data.rglob("*") if p.is_file()}
+
+    with pytest.raises(RuntimeError, match="already exists"):
+        env.run(["d1"], study_type)
+
+    assert len(env.graph.jobs) == len(env.calls) == len(dataset.job.connected) == 1
+    assert {p: p.read_bytes() for p in before} == before
+
+
+@pytest.mark.parametrize("error_type", [ValueError, ConnectionResetError])
+def test_workflow_exception_is_preserved_but_not_automatically_retried(
+    tmp_path: Path, monkeypatch: Any, error_type: Any
+) -> None:
+    dataset = genome_dataset(tmp_path, "d1")
+    env = Env(tmp_path, monkeypatch, [dataset], genome=True)
+    original = error_type("workflow failed")
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        assert env.graph.jobs[0].status == "RUNNING"
+        raise original
+
+    monkeypatch.setattr(task, "snakemake", fail)
+    with pytest.raises(RuntimeError, match="requires manual recovery") as failure:
+        env.run(["d1"], "genome")
+
+    assert failure.value.__cause__ is original
+    assert not isinstance(failure.value, ConnectionResetError)
+    assert env.graph.jobs[0].status == "ERROR"
+    assert error_type.__name__ in env.graph.jobs[0].error_message
+    assert dataset.status == "COMPLETED"
+
+
+def test_preparation_failure_after_job_creation_is_recorded(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    dataset = genome_dataset(tmp_path, "d1")
+    env = Env(tmp_path, monkeypatch, [dataset], genome=True)
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise OSError("cannot write manifest")
+
+    monkeypatch.setattr(task, "write_joint_manifest", fail)
+    with pytest.raises(RuntimeError, match="requires manual recovery"):
+        env.run(["d1"], "genome")
+
+    assert env.graph.jobs[0].status == "ERROR"
+    assert not env.calls
+    assert dataset.status == "COMPLETED"
+
+
+def test_failure_to_save_error_preserves_the_workflow_cause(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    dataset = genome_dataset(tmp_path, "d1")
+    env = Env(tmp_path, monkeypatch, [dataset], genome=True)
+    original = ValueError("workflow failed")
+
+    def database_down() -> None:
+        raise ConnectionResetError("graph unavailable")
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        env.graph.jobs[0].save = database_down
+        raise original
+
+    monkeypatch.setattr(task, "snakemake", fail)
+    with pytest.raises(RuntimeError, match="requires manual recovery") as failure:
+        env.run(["d1"], "genome")
+
+    assert failure.value.__cause__ is original
+
+
+def test_connection_error_before_job_creation_is_left_retriable(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    env = Env(tmp_path, monkeypatch, [], genome=True)
+    original = ConnectionResetError("graph unavailable")
+
+    def fail() -> None:
+        raise original
+
+    monkeypatch.setattr(task, "neo4j", SimpleNamespace(get_instance=fail))
+    with pytest.raises(ConnectionResetError) as failure:
+        env.run(["d1"], "genome")
+
+    assert failure.value is original
+    assert env.nothing_created()
+
+
+@pytest.mark.parametrize("mode", ["false", "connection_error", "existing_job"])
+def test_celery_wrapper_marks_failure_without_retry(
+    tmp_path: Path, monkeypatch: Any, mode: str
+) -> None:
+    dataset = genome_dataset(tmp_path, "d1")
+    env = Env(tmp_path, monkeypatch, [dataset], genome=True)
+    env.result = False
+    if mode == "connection_error":
+
+        def fail(*args: Any, **kwargs: Any) -> None:
+            raise ConnectionResetError("workflow disconnected")
+
+        monkeypatch.setattr(task, "snakemake", fail)
+    elif mode == "existing_job":
+        env.graph.JointAnalysisJob(uuid="task-1", status="ERROR").save()
+
+    monkeypatch.setattr(
+        celery_connector.CeleryExt,
+        "app",
+        SimpleNamespace(app_context=nullcontext),
+    )
+    monkeypatch.setattr(celery_connector, "TESTING", False)
+    monkeypatch.setattr(
+        celery_connector.Connector, "check_availability", lambda name: False
+    )
+    updates: List[Dict[str, Any]] = []
+    events: List[str] = []
+    celery_task = task.launch_joint_analysis
+    monkeypatch.setattr(celery_task, "update_state", lambda **kw: updates.append(kw))
+    monkeypatch.setattr(
+        celery_task, "send_event", lambda event, **kw: events.append(event)
+    )
+    monkeypatch.setattr(
+        celery_task, "retry", lambda **kw: pytest.fail("unsafe automatic retry")
+    )
+    celery_task.push_request(id="task-1", task="launch_joint_analysis", args=[])
+    try:
+        # Execute both the RAPyDo failure handler and Celery autoretry wrapper,
+        # without broker, result backend or SMTP connections.
+        with pytest.raises(Ignore):
+            celery_task.run(["d1"], "Joint_samples.smk", True, "genome")
+    finally:
+        celery_task.pop_request()
+
+    assert updates[0]["state"] == "FAILURE"
+    assert updates[0]["meta"]["exc_type"] == "RuntimeError"
+    assert events == ["task-failed"]
+    assert len(env.graph.jobs) == 1
+    assert env.graph.jobs[0].status == "ERROR"
