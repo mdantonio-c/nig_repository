@@ -24,7 +24,6 @@ from nig.services.joint_analysis import (
 from restapi.config import DATA_PATH
 from restapi.connectors import neo4j
 from restapi.connectors.celery import CeleryExt, Task
-from restapi.connectors.smtp.notifications import send_notification
 from restapi.utilities.logs import log
 from snakemake import snakemake
 
@@ -46,9 +45,14 @@ def launch_joint_analysis(
 
     # Fail closed on redelivery/retry after job creation. Do not rerun an
     # update on the same workspace, even when historical duplicates exist.
-    if graph.JointAnalysisJob.nodes.filter(uuid=task_id).all():
-        log.warning("Joint job {} already exists; inspect it before a new task", task_id)
-        return None
+    existing = graph.JointAnalysisJob.nodes.filter(uuid=task_id).all()
+    if existing:
+        if all(getattr(job, "status", None) == "COMPLETED" for job in existing):
+            log.warning("Joint job {} already completed; execution skipped", task_id)
+            return None
+        raise RuntimeError(
+            f"Joint job {task_id} already exists; inspect it before manual recovery"
+        )
 
     # validate the whole cohort before creating anything (fail closed)
     if study_type is None:
@@ -96,72 +100,86 @@ def launch_joint_analysis(
 
     # create a job node related to the task
     job = graph.JointAnalysisJob(
-        uuid=task_id, study_type=study_type, reference_id=reference_id
+        uuid=task_id,
+        study_type=study_type,
+        reference_id=reference_id,
+        status="RUNNING",
+        error_message=None,
     ).save()
 
-    # create a unique workdir for every celery task / and snakemake launch)
-    if study_type == "exome":
+    try:
         # exome keeps its historical location
-        wrkdir = DATA_PATH.joinpath("jobs", task_id)
-    else:
-        wrkdir = joint_workdir(DATA_PATH, task_id, study_type)
-    wrkdir.mkdir(parents=True, exist_ok=True)
-    # copy the files used by snakemake in the work dir
-    for snk_file in SNAKEMAKE_DIR.glob("*"):
-        if snk_file.is_file():
-            shutil.copy(snk_file, wrkdir)
+        if study_type == "exome":
+            wrkdir = DATA_PATH.joinpath("jobs", task_id)
+        else:
+            wrkdir = joint_workdir(DATA_PATH, task_id, study_type)
+        wrkdir.mkdir(parents=True, exist_ok=True)
+        for snk_file in SNAKEMAKE_DIR.glob("*"):
+            if snk_file.is_file():
+                shutil.copy(snk_file, wrkdir)
 
-    # create the tmp dir used by gatk
-    tmp_dir = wrkdir.joinpath("tmp")
-    if not tmp_dir.exists():
-        tmp_dir.mkdir()
+        tmp_dir = wrkdir.joinpath("tmp")
+        tmp_dir.mkdir(exist_ok=True)
 
-    for dataset in analysed:
-        # mark that a joint analysis has been launched on this dataset
-        dataset.joint_analysis = True
-        # connect the dataset to the job node
-        dataset.job.connect(job)
-        dataset.save()
+        for dataset in analysed:
+            # Historical launch flag, not proof of workflow success.
+            dataset.joint_analysis = True
+            dataset.job.connect(job)
+            dataset.save()
 
-    manifest = wrkdir.joinpath(JOINT_MANIFEST_FILE)
-    write_joint_manifest(entries, manifest)
-    run_config = wrkdir.joinpath(JOINT_RUN_CONFIG_FILE)
-    write_joint_run_config(settings, study_type, update, run_config)
-    log.info("*************************************")
-    log.info("New file {} is now created", manifest)
-    log.info("Total Number Of gVCF identified:{}\n", len(entries))
+        manifest = wrkdir.joinpath(JOINT_MANIFEST_FILE)
+        write_joint_manifest(entries, manifest)
+        run_config = wrkdir.joinpath(JOINT_RUN_CONFIG_FILE)
+        write_joint_run_config(settings, study_type, update, run_config)
+        log.info("*************************************")
+        log.info("New file {} is now created", manifest)
+        log.info("Total Number Of gVCF identified:{}\n", len(entries))
 
-    if not update:
-        # record the bundle beside the workspace that is going to be created
-        write_reference_marker(workspace, reference_id)
+        if not update:
+            write_reference_marker(workspace, reference_id)
 
-    # Launch snakemake
-    config = [wrkdir.joinpath("config.yaml"), run_config]
+        config = [wrkdir.joinpath("config.yaml"), run_config]
+        cores = os.cpu_count()
+        log.info(
+            "Calling Snakemake with {} cores, forceall {}, update {}, reference {}",
+            cores,
+            force,
+            update,
+            reference_id,
+        )
+        snakefile_path = wrkdir.joinpath(snakefile)
+        succeeded = snakemake(
+            snakefile_path,
+            cores=cores,
+            workdir=wrkdir,
+            configfiles=config,
+            forceall=force,
+            keepgoing=True,
+            force_incomplete=True,
+            lock=False,
+        )
+        if not succeeded:
+            raise RuntimeError("Snakemake reported an unsuccessful workflow")
 
-    cores = os.cpu_count()
-    log.info(
-        "Calling Snakemake with {} cores, forceall {}, update {}, reference {}",
-        cores,
-        force,
-        update,
-        reference_id,
-    )
-    snakefile_path = wrkdir.joinpath(snakefile)
-
-    # https://snakemake.readthedocs.io/en/stable/api_reference/snakemake.html
-    snakemake(
-        snakefile_path,
-        cores=cores,
-        workdir=wrkdir,
-        configfiles=config,
-        forceall=force,
-        # Go on with independent jobs if a job fails. (default: False)
-        keepgoing=True,
-        # force the re-creation of incomplete files (default False)
-        force_incomplete=True,
-        # lock the working directory when executing the workflow (default True)
-        lock=False,
-    )
+        job.status = "COMPLETED"
+        job.save()
+    except Exception as exc:
+        # Once a job exists, its workspace may already have changed. Wrap even
+        # retriable errors so Celery cannot blindly retry a partial joint update.
+        message = (
+            f"Joint job {task_id} failed ({type(exc).__name__}); "
+            "Snakemake/preparation requires manual recovery"
+        )
+        log.error(message)
+        try:
+            job.status = "ERROR"
+            job.error_message = message
+            job.save()
+        except Exception:
+            # A graph outage must not replace the original workflow failure or
+            # trigger an automatic retry. The persisted job may remain RUNNING.
+            log.error("Unable to persist failure for joint job {}", task_id)
+        raise RuntimeError(message) from exc
 
     log.info(f"job {task_id} completed")
 
