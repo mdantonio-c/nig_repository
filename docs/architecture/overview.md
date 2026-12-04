@@ -1,51 +1,56 @@
-# NIG Repository — Overview
+# NIG: architettura in breve
 
-_Last analyzed: 2026-09-04. Confidence: confirmed by reading code unless marked "inferred"._
+NIG gestisce studi genomici, dataset FASTQ, fenotipi, metadati tecnici e risultati
+di analisi. Il ricercatore crea uno studio, carica i campioni e consulta gli output;
+le elaborazioni lunghe avvengono fuori dalle richieste HTTP.
 
-## What it is
+## Stack e responsabilità
 
-NIG (Network for Italian Genomes repository) is a **platform for managing genomic
-and phenotypic datasets**: researchers create Studies, upload FASTQ sequencing files
-organized into Datasets, attach Phenotype/Technical metadata, and the platform runs
-a GATK-based variant-calling pipeline (Snakemake) asynchronously via Celery,
-producing `.g.vcf.gz` output.
+| Livello | Tecnologia e funzione |
+| --- | --- |
+| Applicazione | RAPyDo 2.4: integra servizi, configurazione e ciclo di vita |
+| API | Python 3.9, Flask, Marshmallow: validazione e logica NIG |
+| Interfaccia | Angular 14, Bootstrap, NgxFormly: pagine e form da schema |
+| Dati | Neo4j e Neomodel: fonte di verità per entità e relazioni |
+| Lavori asincroni | Celery con Redis: accodamento ed esecuzione |
+| WES locale | Snakemake 6.4.0, BWA, GATK4, samtools e controlli QC |
+| WGS remoto | Omics/Parabricks: invio, monitoraggio e recupero verificato |
 
-## Tech stack (confirmed)
+Fonti: [configurazione di progetto](../../projects/nig/project_configuration.yaml),
+[modelli Neo4j](../../projects/nig/backend/models/neo4j.py),
+[immagine backend](../../projects/nig/builds/backend/Dockerfile).
 
-- **Meta-framework**: RAPyDo 2.4 — a scaffolding layer over Flask (backend) + Angular
-  (frontend), driven by the `rapydo` CLI and `project_configuration.yaml`.
-- **Backend**: Python 3.9, Flask, Marshmallow (`restapi.models.Schema`), Neomodel ORM.
-  Endpoint base class: `projects/nig/backend/endpoints/__init__.py` (`NIGEndpoint`).
-- **Frontend**: Angular 14, Bootstrap 5.2, ng-bootstrap, NgxFormly (schema-driven forms).
-- **Primary datastore**: Neo4j (graph DB) — all domain entities/relationships
-  (`projects/nig/backend/models/neo4j.py`).
-- **Cache/broker**: Redis, used only through Celery (no direct Redis client code).
-- **Task queue**: Celery — async pipeline execution
-  (`projects/nig/backend/tasks/`).
-- **Pipeline**: Snakemake 6.4.0 + GATK4 + BWA + samtools, run inside the backend
-  container via Conda (`projects/nig/backend/snakemake/`).
-- **QC**: external submodule `submodules/quality-checks` (`juan.qc.*`), imported
-  directly in `projects/nig/backend/tasks/launch_pipeline.py`.
+## Due percorsi di analisi distinti
 
-## High-level architecture
+- **Esoma (WES)**: il [dispatcher locale](../../projects/nig/backend/scripts/init_pipeline.py)
+  seleziona solo studi `exome`; il [task Celery](../../projects/nig/backend/tasks/launch_pipeline.py)
+  esegue Snakemake nel worker con i riferimenti configurati per la pipeline.
+- **Genoma (WGS)**: il [dispatcher Omics](../../projects/nig/backend/scripts/init_omics_pipeline.py)
+  seleziona studi `genome`; i [servizi Omics](../../projects/nig/backend/services/omics/)
+  coordinano l'elaborazione remota. Non passa dalla pipeline WES locale.
+- **Joint**: [selezione e configurazione](../../projects/nig/backend/services/joint_analysis.py)
+  impongono coorti omogenee per tipo, manifest espliciti e controlli sul riferimento.
 
-```mermaid
-flowchart LR
-  User -->|Angular UI| Frontend[projects/nig/frontend]
-  Frontend -->|REST via ApiService| Backend[Flask endpoints]
-  Backend -->|Neomodel| Neo4j[(Neo4j graph DB)]
-  Backend -->|enqueue| Celery[Celery worker]
-  Celery -->|Snakemake| Pipeline[GATK/BWA pipeline]
-  Pipeline -->|writes| DataOutput[/data/output/]
-  Cron[cron job every ~8h] --> InitPipeline[scripts/init_pipeline.py]
-  InitPipeline --> Celery
-```
+`Study.study_type` **esiste già**: è obbligatorio alla creazione (`exome`/`genome`),
+restituito dall'API e non modificabile dal normale PUT dello
+[studio](../../projects/nig/backend/endpoints/study.py).
+I default versionati sono `OMICS_ENABLE=0` e `JOINT_GENOME_ENABLE=0`:
+l'abilitazione in un ambiente dev non dimostra l'abilitazione in produzione.
 
-## Framework boundary (confirmed)
+## Persistenza e confine del framework
 
-NIG is a modular monolith operationally assembled by RAPyDo. The application code in
-`projects/nig/` does **not** contain a standalone product: authentication/RBAC,
-admin/profile/public UI, endpoint discovery, schema/OpenAPI generation, upload/download,
-SMTP, Celery wiring, proxy/security controls, test orchestration and backup commands are
-inherited from submodules. Maintain NIG changes within this boundary and preserve the
-framework integration points described in the other documentation sections.
+Neo4j conserva entità, relazioni e stato dei lavori; i file risiedono nei volumi
+di input, output e workspace. Grafo e filesystem vanno considerati insieme:
+un dump Neo4j da solo non comprende FASTQ e risultati.
+
+NIG non è un'app Flask/Angular autonoma. RAPyDo fornisce autenticazione, ruoli,
+scoperta endpoint, OpenAPI, primitive upload/download, SMTP, integrazione Celery,
+proxy e infrastruttura di test. Il codice applicativo usa questi contratti;
+le dipendenze in [submodules](../../submodules/) non sono il normale punto di modifica.
+
+## Prossimi passi
+
+- [Mappa del codice](structure.md): trovare il punto di ingresso.
+- [Convenzioni](patterns.md): preservare i contratti applicativi.
+- [Guida alle modifiche](../development/modification-guide.md): scegliere file e verifiche.
+- [Avvio e build](../development/run-and-build.md): preparare l'ambiente.

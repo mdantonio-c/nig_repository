@@ -1,86 +1,58 @@
-# Repository Structure
+# Mappa essenziale del repository
 
-_Confirmed by directory listing + spot reads. Only `projects/nig/` is normally edited._
+Il codice NIG vive in [projects/nig](../../projects/nig/).
+Per una modifica partire dalla responsabilità, non da una ricerca in tutto il framework.
 
-```
-nig-repository/
-├── docker-compose.yml          # RAPyDo-generated snapshot; currently proxy-only
-├── .env                        # RAPyDo-generated runtime env vars (DO NOT COMMIT SECRETS)
-├── data/                       # host-mounted volumes
-│   ├── data/{input,output,jobs,resources_for_db_setup}/
-│   ├── graphdata/               # Neo4j data files
-│   ├── logs/                    # backend-server.log, security-events.log, mock mail
-│   └── nig/{cypress,frontend,karma}/  # frontend test artifacts
-├── docs/security/              # security procedures and operational runbooks
-├── projects/nig/                # <-- THE APPLICATION CODE (main edit target)
-│   ├── project_configuration.yaml  # real RAPyDo project config (roles, env, tags)
-│   ├── backend/
-│   │   ├── endpoints/            # Flask REST endpoints (auto-discovered by RAPyDo)
-│   │   │   └── admin_users.py     # in-place Root/Staff guard for framework admin API
-│   │   ├── models/neo4j.py       # Neomodel graph schema (Study, Dataset, File, ...)
-│   │   ├── services/              # domain/security policy helpers
-│   │   │   ├── admin_policy.py    # Root/Staff authorization and integrity invariants
-│   │   │   └── admin_security.py  # redacted audit records and best-effort notifications
-│   │   ├── tasks/                # Celery tasks (launch_pipeline, launch_joint_analysis)
-│   │   ├── snakemake/            # *.smk workflow files + config.yaml
-│   │   ├── cron/                 # analysis_management.cron (triggers pipeline every ~8h)
-│   │   ├── scripts/               # init plus operational scripts
-│   │   │   ├── precheck_admin_hierarchy.py  # standalone read-only Neo4j inventory
-│   │   │   └── migrate_admin_hierarchy.py   # dry-run/apply/rollback Root/Staff migration
-│   │   ├── initialization.py     # startup GeoData import and conditional Root integrity gate
-│   │   ├── customization.py      # RAPyDo customization hook point
-│   │   └── tests/                # pytest suite (tests/custom equivalent for NIG)
-│   ├── builds/backend/Dockerfile # backend image build (Conda + GATK/BWA/samtools)
-│   ├── confs/                    # RAPyDo config templates
-│   └── frontend/
-│       ├── app/
-│       │   ├── components/       # studies, study, stats, stats-details, welcome
-│       │   ├── services/data.service.ts  # centralized HTTP calls via ApiService
-│       │   ├── custom.module.ts  # routing + NgModule wiring
-│       │   └── customization.ts  # RAPyDo Angular customization hook
-│       ├── assets/, styles/, e2e/ (Cypress)
-│       └── package.json
-├── submodules/                   # RAPyDo framework + CLI — do not edit
-│   ├── http-api/                 # Flask backend framework (restapi.*)
-│   ├── rapydo-angular/           # Angular base (ApiService, AuthGuard, @rapydo/*)
-│   ├── build-templates/          # Docker image templates for all services
-│   ├── do/                       # the `rapydo` CLI (controller/)
-│   └── quality-checks/           # juan.qc.* QC classes used post-pipeline
-└── .github/
-    ├── copilot-instructions.md   # agent-facing project notes
-    ├── agents/                   # custom agent definitions
-    └── workflows/                # GitHub Actions CI
-```
+## API, dati e interfaccia
 
-## Key file index (quick lookup)
+| Devo capire o modificare… | Punto di ingresso |
+| --- | --- |
+| Accesso a studi/dataset e percorsi file | [NIGEndpoint](../../projects/nig/backend/endpoints/__init__.py) |
+| Studi, schemi e `study_type` | [study.py](../../projects/nig/backend/endpoints/study.py) |
+| Dataset e stato di caricamento | [dataset.py](../../projects/nig/backend/endpoints/dataset.py) |
+| Upload / download | [files.py](../../projects/nig/backend/endpoints/files.py) / [download.py](../../projects/nig/backend/endpoints/download.py) |
+| Entità e relazioni persistenti | [modelli Neo4j](../../projects/nig/backend/models/neo4j.py) |
+| Logica riutilizzabile | [services](../../projects/nig/backend/services/) |
+| Chiamate HTTP della UI | [DataService](../../projects/nig/frontend/app/services/data.service.ts) |
+| Rotte e componenti Angular | [modulo](../../projects/nig/frontend/app/custom.module.ts) / [componenti](../../projects/nig/frontend/app/components/) |
 
-| What | Path |
-|------|------|
-| Backend endpoint base class | `projects/nig/backend/endpoints/__init__.py` |
-| Studies CRUD | `projects/nig/backend/endpoints/study.py` |
-| Datasets CRUD | `projects/nig/backend/endpoints/dataset.py` |
-| File upload | `projects/nig/backend/endpoints/files.py` |
-| Phenotypes | `projects/nig/backend/endpoints/phenotypes.py` |
-| Technical metadata | `projects/nig/backend/endpoints/tech_metadata.py` |
-| HPO search | `projects/nig/backend/endpoints/hpo.py` |
-| Download | `projects/nig/backend/endpoints/download.py` |
-| Family relationships | `projects/nig/backend/endpoints/family.py` |
-| Admin stats | `projects/nig/backend/endpoints/admin_server_stats.py`, `projects/nig/backend/endpoints/stats.py` |
-| Admin-user hierarchy override | `projects/nig/backend/endpoints/admin_users.py`, `projects/nig/backend/services/admin_policy.py`, `projects/nig/backend/services/admin_security.py` |
-| Hierarchy pre-check/migration | `projects/nig/backend/scripts/precheck_admin_hierarchy.py`, `projects/nig/backend/scripts/migrate_admin_hierarchy.py` |
-| Neo4j models | `projects/nig/backend/models/neo4j.py` |
-| Pipeline launch task | `projects/nig/backend/tasks/launch_pipeline.py` |
-| Joint analysis task | `projects/nig/backend/tasks/launch_joint_analysis.py` |
-| Snakemake single-sample workflow | `projects/nig/backend/snakemake/Single_Sample.smk` |
-| Snakemake joint-samples workflow | `projects/nig/backend/snakemake/Joint_samples.smk` |
-| Startup initializer (GeoData) | `projects/nig/backend/initialization.py` |
-| Cron trigger | `projects/nig/backend/cron/analysis_management.cron` |
-| Pipeline trigger script | `projects/nig/backend/scripts/init_pipeline.py` |
-| HPO loader script | `projects/nig/backend/scripts/init_hpo.sh`, `projects/nig/backend/scripts/parsing_hpo.py` |
-| Backend tests | `projects/nig/backend/tests/` (`unit/` no app/Neo4j, `integration/` Flask + Neo4j, `live/` real Omics, opt-in) |
-| Hierarchy tests | `projects/nig/backend/tests/unit/test_admin_policy.py`, `projects/nig/backend/tests/integration/test_api_admin_hierarchy.py`, `projects/nig/backend/tests/unit/test_admin_hierarchy_scripts.py` |
-| Frontend routing | `projects/nig/frontend/app/custom.module.ts` |
-| Frontend components | `projects/nig/frontend/app/components/` |
-| Frontend data service | `projects/nig/frontend/app/services/data.service.ts` |
-| Project config (real) | `projects/nig/project_configuration.yaml` |
-| Generated compose snapshot | `docker-compose.yml` |
+Gli endpoint sono scoperti da RAPyDo; non esiste un registro NIG da aggiornare.
+Per i form, leggere prima lo schema Marshmallow dell'endpoint: NgxFormly lo usa
+per costruire i controlli dell'interfaccia.
+
+## Elaborazioni: scegliere il percorso giusto
+
+| Percorso | Ingresso e logica |
+| --- | --- |
+| WES ordinario locale | [dispatcher](../../projects/nig/backend/scripts/init_pipeline.py) → [task](../../projects/nig/backend/tasks/launch_pipeline.py) → [workflow](../../projects/nig/backend/snakemake/Single_Sample.smk) |
+| WGS remoto Omics | [dispatcher](../../projects/nig/backend/scripts/init_omics_pipeline.py), [servizi](../../projects/nig/backend/services/omics/) e [task](../../projects/nig/backend/tasks/) |
+| Joint ordinario | [servizio](../../projects/nig/backend/services/joint_analysis.py), [task](../../projects/nig/backend/tasks/launch_joint_analysis.py), [configurazione](../../projects/nig/backend/snakemake/joint.yaml) |
+| Pianificazione periodica | [cron](../../projects/nig/backend/cron/) |
+
+I nomi FASTQ condivisi sono definiti nel [validatore](../../projects/nig/backend/services/fastq.py).
+
+## Sicurezza e amministrazione
+
+La policy Root/Staff è in [admin_policy.py](../../projects/nig/backend/services/admin_policy.py);
+l'integrazione con l'API ereditata è in [admin_users.py](../../projects/nig/backend/endpoints/admin_users.py).
+Per modificare ruoli già persistiti usare il flusso controllato di
+[precheck](../../projects/nig/backend/scripts/precheck_admin_hierarchy.py) e
+[migrazione](../../projects/nig/backend/scripts/migrate_admin_hierarchy.py), non gli handler HTTP.
+
+## Configurazione, file e test
+
+- [Configurazione di progetto](../../projects/nig/project_configuration.yaml): default, ruoli e servizi.
+- [Overlay](../../projects/nig/confs/) e [Dockerfile](../../projects/nig/builds/backend/Dockerfile): integrazione runtime e tool genomici.
+- [Compose alla radice](../../docker-compose.yml): snapshot generato, qui solo proxy;
+  non descrive da solo l'intero ambiente. RAPyDo combina progetto, overlay e default.
+- [Volumi host](../../data/): input, output, workspace, grafo e log;
+  i mount traducono i percorsi container `/data`, `/resources`, `/snakemake`.
+- [Test backend](../../projects/nig/backend/tests/): unitari, integrazione, live e smoke.
+  [Test frontend](../../projects/nig/frontend/e2e/): scenari browser.
+
+## Confine da rispettare
+
+[submodules](../../submodules/) contiene framework API, base Angular, CLI, template
+e libreria QC: consultarlo per capire i contratti, non modificarlo per una feature NIG.
+La [guida alle modifiche](../development/modification-guide.md) collega i task ai test;
+le [convenzioni](patterns.md) descrivono i vincoli da preservare.
