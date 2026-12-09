@@ -1,32 +1,27 @@
-# NIG Documentation
+# NIG — Guida al progetto
 
-This documentation describes the existing NIG application, which is based on
-RAPyDo 2.4 and its related submodules. Application code normally modified by the
-project is located under `projects/nig/`; the content under `submodules/` is
-shared framework code.
+NIG gestisce studi, dataset FASTQ e metadati clinici. Gli esomi sono analizzati
+localmente con Snakemake/GATK; i genomi tramite Omics/Parabricks.
 
-## Architecture
+## Da dove iniziare
 
-- [Overview](architecture/overview.md) — project purpose, technology stack, and component interaction.
-- [Repository structure](architecture/structure.md) — directory layout, ownership boundaries, and key files.
-- [Coding patterns](architecture/patterns.md) — backend, frontend, and testing conventions.
+| Devo… | Leggere |
+|---|---|
+| Capire componenti e responsabilità | [Architettura](architecture/overview.md) |
+| Trovare il codice | [Mappa del repository](architecture/structure.md) |
+| Avviare l'ambiente e usare i container | [Avvio e gestione](development/run-and-build.md) |
+| Scegliere ed eseguire i test | [Test](development/testing.md) |
+| Modificare API, form o pipeline | [Guida alle modifiche](development/modification-guide.md) e [convenzioni](architecture/patterns.md) |
+| Seguire un dataset o diagnosticare un errore | [Workflow](workflows/workflows.md) |
+| Preparare un intervento o un rilascio | [Sicurezza e vincoli operativi](security/open-questions.md) |
 
-## Development
+## Ambito delle guide
 
-- [Run, build, test and deploy](development/run-and-build.md) — RAPyDo setup, execution, testing, and deployment.
-- [Modification guide](development/modification-guide.md) — entry points for common changes.
+Questa documentazione spiega architettura, uso, test e manutenzione del progetto.
+Non è un diario di sviluppo né una certificazione dell'ambiente installato:
+configurazioni, reference, risorse e migrazioni dati vanno verificati nel target.
 
-## Workflows
-
-- [Application workflows](workflows/workflows.md) — studies, uploads, pipelines, initialization, and asynchronous jobs.
-- [Omics arrival reference check](workflows/omics-arrival-reference-check.md) — BAM `@PG`, configuration and fail-closed bundle provenance.
-- [Celery long-task recovery](workflows/celery-task-recovery.md) — early acknowledgement, crash checkpoints and guarded operational recovery.
-
-## Security and operations
-
-- [Open questions](security/open-questions.md) — deployment and operational constraints or unknowns.
-- [SDCERT-3816 rehearsal report](security/admin-hierarchy-dev-clone-rehearsal.md) — historical evidence from the isolated development clone rehearsal.
-- [SDCERT-3816 migration runbook](security/admin-hierarchy-migration-runbook.md) — approved procedure for isolated clone and production migration.
-
-Operational reports, credentials, tokens, database dumps, and rollback artifacts
-must not be committed to the repository.
+Queste guide contengono istruzioni riusabili, non inventari o rapporti riservati.
+Piani, evidenze sperimentali e runbook di migrazione sono mantenuti separatamente
+dal referente. Non commettere segreti, dump, report identificativi o artefatti di
+rollback. L'assenza di tali materiali da un clone non autorizza a saltare i gate.

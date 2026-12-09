@@ -1,89 +1,63 @@
-# Architectural & Coding Patterns
+# Convenzioni da preservare
 
-## Backend: RAPyDo endpoint pattern
+## API e form: partire dallo schema
 
-Endpoints are plain classes that RAPyDo **auto-discovers**.
-Every NIG endpoint extends `NIGEndpoint` (`projects/nig/backend/endpoints/__init__.py`).
+- Estendere `NIGEndpoint`: RAPyDo scopre le classi automaticamente.
+- Usare `auth.require`, `use_kwargs` e `marshal_with` per autenticazione,
+  validazione e serializzazione; seguire [study.py](../../projects/nig/backend/endpoints/study.py).
+- Autenticare non basta: riusare i controlli di accesso a studio/dataset di
+  [NIGEndpoint](../../projects/nig/backend/endpoints/__init__.py).
+- Cambiare prima gli schemi Marshmallow: `OneOf` genera scelte e i metadati
+  autocomplete alimentano NgxFormly. Aggiungere logica Angular solo se necessaria.
+- Tenere le chiamate applicative in [DataService](../../projects/nig/frontend/app/services/data.service.ts)
+  usando `ApiService`; collegare le rotte nel [modulo](../../projects/nig/frontend/app/custom.module.ts).
 
-```python
-class Studies(NIGEndpoint):
-    labels = ["study"]
+## Dati, percorsi e helper
 
-    @decorators.auth.require()
-    @decorators.endpoint(path="/study", summary="...", responses={200: "..."})
-    @decorators.marshal_with(StudyOutput(many=True), code=200)
-    def get(self, user: User) -> Response:
-        ...
-```
+[Neo4j](../../projects/nig/backend/models/neo4j.py) è la fonte di verità delle entità
+e relazioni: non aggiungere una persistenza parallela per il dominio.
+Riusare `DATA_PATH`, `INPUT_ROOT`, `OUTPUT_ROOT` e gli helper di percorso esistenti.
 
-- Input validation: Marshmallow `Schema` subclasses + `@decorators.use_kwargs(...)`.
-- Output serialization: `@decorators.marshal_with(SomeOutputSchema, code=200)`.
-- Auth: `@decorators.auth.require()`.
-- Not-found/permission errors centralized as string constants in `projects/nig/backend/endpoints/__init__.py`.
+- `study_type` è obbligatorio alla creazione e non esposto dal PUT ordinario;
+  i dati storici si classificano con la [migrazione dedicata](../../projects/nig/backend/scripts/migrate_study_type.py).
+- Upload e dispatch locale riusano [parse_fastq_filename](../../projects/nig/backend/services/fastq.py):
+  un R1 oppure una coppia R1/R2 dello stesso campione, non regex aggiunte nei consumer.
+- Il [Joint](../../projects/nig/backend/services/joint_analysis.py) richiede coorti omogenee,
+  manifest gVCF espliciti e identità del riferimento; non dedurla dai file vicini.
 
-## Backend: data model = source of truth
+## Celery: ACK e retry sono scelte esplicite
 
-All domain entities and relationships live in Neo4j via Neomodel (`projects/nig/backend/models/neo4j.py`).
-**Convention**: do not introduce a parallel persistence layer (e.g. SQL/Postgres is present in the stack but disabled).
+Quattro task lunghi dichiarano `idempotent=False`:
+[launch_pipeline](../../projects/nig/backend/tasks/launch_pipeline.py),
+[launch_joint_analysis](../../projects/nig/backend/tasks/launch_joint_analysis.py),
+[omics_run_batch](../../projects/nig/backend/tasks/omics_run_batch.py) e
+[omics_fetch_results](../../projects/nig/backend/tasks/omics_fetch_results.py).
+In RAPyDo questo implica ACK anticipato (`acks_late=False`), evitando la riconsegna
+Redis per scadenza della visibilità durante lavori lunghi.
 
-## Backend: Celery task pattern
+Non garantisce esecuzione unica, lock distribuito o recupero dopo la morte del worker.
+Non uniformare i decoratori: polling, cleanup e task di test mantengono ACK tardivo;
+valutare separatamente retry, stato persistito e possibilità di riesecuzione.
+Il [test ACK](../../projects/nig/backend/tests/unit/test_long_task_ack.py) protegge questa distinzione.
 
-Tasks are decorated with `@CeleryExt.task(idempotent=True, autoretry_for=(...))`.
-Tasks create a `Job` node in Neo4j keyed by the Celery task UUID, then connect it to
-the relevant `Dataset` nodes via the relationship, giving traceability.
+## Root/Staff e override del framework
 
-## Backend: schema-driven forms
+La [policy amministrativa](../../projects/nig/backend/services/admin_policy.py) centralizza
+permessi e invarianti: Root combina identità configurata e ruolo `admin_root`,
+non il solo ruolo. L'API non ripara il grafo: serve la migrazione controllata.
 
-NgxFormly generates frontend forms directly from Marshmallow schemas:
-- `validate.OneOf([...])` on a schema field → renders as a `<select>` dropdown.
-- `autocomplete_endpoint` field metadata → renders an autocomplete widget.
-- **Convention**: prefer changing the backend schema first for form changes.
+[AdminUsers](../../projects/nig/backend/endpoints/admin_users.py) e
+[reset password](../../projects/nig/backend/endpoints/reset_password.py) sostituiscono
+metodi della classe core già caricata, con `catch_exceptions` esplicito.
+È un'eccezione sensibile all'ordine di caricamento di RAPyDo 2.4:
+**non registrare una seconda classe sullo stesso metodo/percorso**.
+Proteggere con test di autorizzazione, unicità rotte e OpenAPI.
 
-## Backend: path mapping convention
+## Errori, verifiche e isolamento
 
-Container paths (`/data`, `/resources`, `/snakemake`) are referenced via `restapi.config.DATA_PATH` and
-`INPUT_ROOT`/`OUTPUT_ROOT` constants in `projects/nig/backend/endpoints/__init__.py`.
+Usare eccezioni `restapi.exceptions` e logging `restapi.utilities.logs.log`, come
+negli endpoint vicini; non esporre segreti nei log o negli eventi di audit.
+Separare [unitari](../../projects/nig/backend/tests/unit/) da
+[integrazione](../../projects/nig/backend/tests/integration/), live remoti e smoke con tool reali.
 
-## Frontend: component/service conventions
-
-- All HTTP calls funnel through `ApiService`, centralized per-domain in
-  `projects/nig/frontend/app/services/data.service.ts`.
-- Routing + module wiring lives in `projects/nig/frontend/app/custom.module.ts`.
-- Components under `projects/nig/frontend/app/components/` are one folder per route/tab.
-
-## Testing conventions
-
-- Tests are split under `projects/nig/backend/tests/`: `unit/` (fakes/monkeypatch, no app or Neo4j), `integration/` (Flask client and/or real Neo4j) and `live/` (real Omics, skipped unless credentials and opt-in variables are set).
-- One `integration/test_api_<domain>.py` file per endpoint group.
-- Use the NIG `test_env` pytest fixture for exception-safe setup/cleanup.
-- `projects/nig/backend/tasks/test_task.py` is RAPyDo test infrastructure, not NIG business logic.
-
-## Error handling / logging
-
-- Errors: `restapi.exceptions` (`BadRequest`, `NotFound`, `Conflict`, ...) raised
-  directly from endpoint methods.
-- Logging: `restapi.utilities.logs.log` (loguru-based).
-
-## Framework endpoint override pattern (RAPyDo 2.4 only)
-
-Some framework-owned endpoints require a module-import-time replacement of a
-method on the already-loaded core class. This is a narrow, version-sensitive
-exception: do not register a second endpoint class for the same method and path.
-Keep route and OpenAPI uniqueness tests whenever an inherited endpoint is
-overridden.
-
-## Root/Staff policy override (RAPyDo 2.4 only)
-
-The administration hierarchy uses the same loader-sensitive method-replacement
-technique, but replaces `AdminUsers.post`, `put`, and `delete` in `projects/nig/backend/endpoints/admin_users.py`.
-
-- Keep authorization decisions pure and centralized in `projects/nig/backend/services/admin_policy.py`.
-- Reuse core persistence only after policy validation.
-- Keep graph repair out of request handlers. Use `projects/nig/backend/scripts/migrate_admin_hierarchy.py`.
-
-## Security logging and rate limiting
-
-- Structured audit events are written to `/logs/security-events.log`.
-- Production NGINX applies rate limits to authentication endpoints. Preserve the
-  generated proxy configuration and verify rate-limit behavior through the proxy,
-  not the direct backend port.
+Per scegliere i controlli prima di una modifica, vedere la [guida pratica](../development/modification-guide.md).
