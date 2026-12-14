@@ -119,34 +119,31 @@ def apply_migration(graph: Any, report_output: Path) -> Dict[str, Any]:
     }
 
 
-def rollback_migration(graph: Any, report: Dict[str, Any]) -> Dict[str, Any]:
+def rollback_migration(report: Dict[str, Any]) -> Dict[str, Any]:
     if report.get("report_type") != REPORT_TYPE:
         raise ValueError("The supplied file is not a NIG study_type migration report")
 
     applied_type = report.get("applied_study_type")
-    restored = 0
-    skipped = 0
+    studies = report.get("studies")
+    if report.get("schema_version") != 1 or applied_type != DEFAULT_STUDY_TYPE:
+        raise ValueError("Unsupported Study Type migration report")
+    if not isinstance(studies, list) or not all(
+        isinstance(uuid, str) and uuid for uuid in studies
+    ) or len(set(studies)) != len(studies):
+        raise ValueError("Expected a list of unique study UUIDs")
+
     neo4j_db.begin()
     try:
-        for uuid in report.get("studies", []):
-            study = graph.Study.nodes.get_or_none(uuid=uuid)
-            if study is None:
-                log.warning("Rollback: study {} no longer exists, skipping", uuid)
-                skipped += 1
-                continue
-            if study.study_type != applied_type:
-                log.warning(
-                    "Rollback: study {} study_type was changed since migration "
-                    "(current={}, expected={}), skipping",
-                    uuid,
-                    study.study_type,
-                    applied_type,
-                )
-                skipped += 1
-                continue
-            study.study_type = None
-            study.save()
-            restored += 1
+        # The legacy state has no property, which the current ORM cannot save.
+        rows, _ = neo4j_db.cypher_query(
+            "MATCH (study:Study) WHERE study.uuid IN $uuids "
+            "AND study.study_type = $applied_type "
+            "REMOVE study.study_type RETURN count(study)",
+            {"uuids": studies, "applied_type": applied_type},
+        )
+        restored = rows[0][0]
+        if restored > len(studies):
+            raise ValueError("More studies matched than listed in the rollback report")
         neo4j_db.commit()
     except Exception:
         neo4j_db.rollback()
@@ -156,7 +153,7 @@ def rollback_migration(graph: Any, report: Dict[str, Any]) -> Dict[str, Any]:
         "report_type": "nig_study_type_migration_rollback_result",
         "completed_at": datetime.now(timezone.utc).isoformat(),
         "restored_studies": restored,
-        "skipped_studies": skipped,
+        "skipped_studies": len(studies) - restored,
     }
 
 
@@ -182,7 +179,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             raise SystemExit("--apply requires --report <path>")
         result = apply_migration(graph, args.report)
     else:
-        result = rollback_migration(graph, _load_json(args.rollback))
+        result = rollback_migration(_load_json(args.rollback))
 
     if args.output:
         _write_private(args.output, result)
