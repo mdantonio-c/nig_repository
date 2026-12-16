@@ -20,10 +20,10 @@ class ServiceUnavailable(Exception):
     ],
 )
 def test_post_workflow_read(outcomes, expected_error, attempts):
-    path = Path(__file__).resolve().parents[2] / "tasks" / "launch_pipeline.py"
+    path = Path(__file__).resolve().parents[2] / "services" / "bolt.py"
     tree = ast.parse(path.read_text())
     helper, = [n for n in tree.body if isinstance(n, ast.FunctionDef)
-               and n.name == "_read_after_workflow"]
+               and n.name == "read_after_workflow"]
     db = Mock(url="bolt://example.invalid:7687")
     read = Mock(side_effect=outcomes)
     log = Mock()

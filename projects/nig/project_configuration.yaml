@@ -21,6 +21,7 @@ variables:
     CHUNKS_LIMIT: 16
     CRONTAB_ENABLE: 1
     DATA_PATH: /data
+    EXOME_P14_ENABLE: 0
 
     # Omics/Parabricks remains inert until the controlled real-environment
     # validation is complete. Credentials are runtime secrets, never here.

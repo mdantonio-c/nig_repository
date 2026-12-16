@@ -9,8 +9,6 @@ from typing import Any, Dict, Optional, Tuple
 
 import yaml
 
-from .joint_analysis import load_joint_settings
-
 LEGACY_ID = "nig-legacy-grch38p12-dbsnp154-v0"
 P14_ID = "nig-grch38p14-dbsnp157-chr-v1"
 BUNDLE_ROOT = Path("/resources/reference-bundles")
@@ -31,6 +29,8 @@ class ExomeReference:
         return dataset_dir / f"ref-{self.reference_id}"
 
     def joint_settings(self, output_root: Path, workflows: Path) -> Dict[str, Any]:
+        from .joint_analysis import load_joint_settings
+
         settings = load_joint_settings(workflows / "joint.yaml", "exome")
         if self.reference_id == LEGACY_ID:
             return settings

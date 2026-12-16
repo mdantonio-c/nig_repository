@@ -22,6 +22,7 @@ from nig.scripts.check_omics_arrival import (
     check_logs,
     read_dict,
 )
+from nig.services.exome_publication import REPORT, SCHEMA_VERSION, artifacts, read_publication
 from nig.services.exome_reference import LEGACY_ID, P14_ID, ExomeReference
 from nig.services.fastq import parse_fastq_filename
 from nig.services.joint_analysis import (
@@ -31,9 +32,6 @@ from nig.services.joint_analysis import (
     write_joint_run_config,
     write_reference_marker,
 )
-
-REPORT = "exome-run.json"
-SCHEMA_VERSION = 1
 
 
 def sha256(path: Path) -> str:
@@ -90,17 +88,6 @@ def write_report(directory: Path, report: Dict) -> None:
         json.dump(report, stream, indent=2, sort_keys=True)
         stream.write("\n")
     path.chmod(0o600)
-
-
-def artifacts(directory: Path, sample: str) -> Dict[str, Path]:
-    stem = f"{sample}_sort_nodup"
-    gvcf = directory / "gatk_gvcf" / f"{stem}.g.vcf.gz"
-    return {
-        "bam": directory / "bwa" / f"{stem}.bam",
-        "bai": directory / "bwa" / f"{stem}.bai",
-        "gvcf": gvcf,
-        "tbi": Path(f"{gvcf}.tbi"),
-    }
 
 
 def require_gatk_log(log: Path, tool: str, features: Iterable[Path], fasta: str) -> None:
@@ -208,21 +195,10 @@ def run_workflow(workflows: Path, snakefile: str, workdir: Path, configs: List[P
 
 
 def verify_published(directory: Path, reference: ExomeReference, dataset_id: str) -> Dict:
-    report = json.loads((directory / REPORT).read_text())
-    sample = report.get("sample", "")
-    if (
-        report.get("schema_version") != SCHEMA_VERSION
-        or report.get("qc") != "PASS"
-        or report.get("dataset_id") != dataset_id
-        or report.get("reference_id") != reference.reference_id
-        or report.get("manifest_sha256") != reference.manifest_sha256
-        or not re.fullmatch(r"[a-zA-Z0-9_-]+", sample)
-    ):
-        raise ValueError("Exome output does not have matching QC provenance")
-    expected = report.get("artifact_sha256")
-    paths = artifacts(directory, sample)
-    if not isinstance(expected, dict) or set(expected) != set(paths):
-        raise ValueError("Exome output has no complete artifact provenance")
+    report, paths = read_publication(
+        directory, dataset_id, reference.reference_id, reference.manifest_sha256
+    )
+    expected = report["artifact_sha256"]
     for kind, path in paths.items():
         if path.resolve() != path or sha256(path) != expected[kind]:
             raise ValueError("Exome artifact differs from QC-verified output")
@@ -277,6 +253,9 @@ def reprocess(
                 raise ValueError("Input changed during the run")
             report["artifact_sha256"] = {
                 kind: sha256(path) for kind, path in artifacts(stage, sample).items()
+            }
+            report["artifact_size"] = {
+                kind: path.stat().st_size for kind, path in artifacts(stage, sample).items()
             }
         except Exception as error:
             write_report(stage, dict(report, qc="FAIL", error_type=type(error).__name__))

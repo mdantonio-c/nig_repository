@@ -3,7 +3,7 @@ import re
 import shutil
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, List, TypeVar
+from typing import List
 
 import pytz
 from juan.qc.applybqsr import ApplyBQSR  # type: ignore
@@ -12,9 +12,8 @@ from juan.qc.bwa import Bwa  # type: ignore
 from juan.qc.fastqc import Fastqc  # type: ignore
 from juan.qc.haplotype import HaploType  # type: ignore
 from juan.qc.samsort import SamSort  # type: ignore
-from neo4j.exceptions import ServiceUnavailable
-from neomodel import db
 from nig.endpoints import INPUT_ROOT, OUTPUT_ROOT
+from nig.services.bolt import read_after_workflow as _read_after_workflow
 from nig.services.fastq import FASTQ_FILENAME_PATTERN
 from pandas import DataFrame
 from restapi.config import DATA_PATH
@@ -23,27 +22,6 @@ from restapi.connectors.celery import CeleryExt, Task
 from restapi.connectors.smtp.notifications import send_notification
 from restapi.utilities.logs import log
 from snakemake import snakemake
-
-
-T = TypeVar("T")
-
-
-def _read_after_workflow(read: Callable[[], T]) -> T:
-    # Snakemake can leave the Bolt pool idle for a long time. Neomodel's
-    # set_connection creates a new driver but does not close the old one.
-    url = db.url
-
-    def reconnect() -> None:
-        db.driver.close()
-        db.set_connection(url)
-
-    try:
-        reconnect()
-        return read()
-    except ServiceUnavailable:
-        log.warning("Retrying the post-workflow dataset read with a fresh Bolt driver")
-        reconnect()
-        return read()
 
 
 # Early ACK: local exome runs exceed Redis' one-hour visibility timeout (#86).

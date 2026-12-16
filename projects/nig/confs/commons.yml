@@ -6,6 +6,7 @@ version: "3.9"
 # untracked .projectrc (or the deployment secret store), never in the repo.
 x-omics-environment: &omics-environment
   OMICS_ENABLE: ${OMICS_ENABLE}
+  EXOME_P14_ENABLE: ${EXOME_P14_ENABLE:-0}
   OMICS_API_URL: ${OMICS_API_URL}
   OMICS_USERNAME: "${OMICS_USERNAME:-}"
   OMICS_PASSWORD: "${OMICS_PASSWORD:-}"
