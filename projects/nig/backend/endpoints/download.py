@@ -1,8 +1,7 @@
 from pathlib import Path
-from typing import Optional
 
-from flask import send_from_directory
-from nig.endpoints import FILE_NOT_FOUND, NIGEndpoint
+from nig.endpoints import NIGEndpoint
+from nig.services.result_download import MissingLegacyDirectory, select_result
 from restapi import decorators
 from restapi.connectors import neo4j
 from restapi.exceptions import NotFound
@@ -12,7 +11,6 @@ from restapi.services.authentication import User
 from restapi.services.download import Downloader
 
 FILE_TO_DOWNLOAD = ["bam", "g.vcf"]
-RESOURCE_FOLDER = {"bam": "bwa", "g.vcf": "gatk_gvcf"}
 
 
 class ResultDownload(NIGEndpoint):
@@ -59,29 +57,20 @@ class ResultDownload(NIGEndpoint):
             user=user, dataset=dataset, get_output_dir=True
         )
 
-        resource_dir = Path(dataset_output_dir, RESOURCE_FOLDER[file])
-
-        # check if the output dir exists and if it is not empty
-        if not resource_dir.is_dir():
-            raise NotFound("Directory for dataset output not found")
-
-        filepath: Optional[Path] = None
-        for f in resource_dir.iterdir():
-            if f.suffix == f".{file}" or f.name.endswith(f".{file}.gz"):
-                filepath = f
-                break
-
-        if not filepath:
-            raise NotFound(f"file .{file} for dataset {uuid} not found")
+        try:
+            filepath = select_result(dataset, study.study_type, Path(dataset_output_dir), file)
+            total_size = filepath.stat().st_size if get_total_size else None
+        except MissingLegacyDirectory as exc:
+            raise NotFound(str(exc)) from None
+        except (OSError, RuntimeError, ValueError):
+            raise NotFound(f"file .{file} for dataset {uuid} not found") from None
 
         if get_total_size:
             # return the total size of the file to download
-            total_size = filepath.stat().st_size
             return self.response(total_size)
 
         # save the action in the log event
         self.log_event(self.events.access, dataset, {"downloaded_file": str(filepath)})
 
         # download the file as a response attachment
-        # return send_from_directory(resource_dir, filepath.name, as_attachment=True)
-        return Downloader.send_file_streamed(filepath.name, subfolder=resource_dir)
+        return Downloader.send_file_streamed(filepath.name, subfolder=filepath.parent)

@@ -11,6 +11,7 @@ TASKS = Path(nig.__file__).parent / "tasks"
 
 @pytest.mark.parametrize("name,late_ack", [
     ("launch_pipeline", False),
+    ("launch_exome_p14", False),
     ("launch_joint_analysis", False),
     ("omics_run_batch", False),
     ("omics_fetch_results", False),
@@ -27,7 +28,7 @@ def test_task_ack_and_autoretry_configuration(name: str, late_ack: bool) -> None
                      and isinstance(d.func, ast.Attribute) and d.func.attr == "task")
     options = {k.arg: k.value for k in decorator.keywords}
     assert ast.literal_eval(options["idempotent"]) is late_ack
-    if name == "launch_pipeline":
+    if name in {"launch_pipeline", "launch_exome_p14"}:
         assert "autoretry_for" not in options
     elif name != "test_task":
         assert ast.unparse(options["autoretry_for"]) == "(ConnectionResetError,)"

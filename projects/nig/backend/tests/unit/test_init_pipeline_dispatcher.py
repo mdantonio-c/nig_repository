@@ -8,7 +8,9 @@ they run without a live Neo4j connection.
 """
 
 from typing import Optional
+from unittest.mock import Mock
 
+from nig.scripts import init_pipeline
 from nig.scripts.init_pipeline import LOCAL_STUDY_TYPE, select_local_datasets
 
 
@@ -74,3 +76,30 @@ def test_select_local_datasets_returns_empty_list_for_empty_input() -> None:
 
 def test_local_study_type_constant_is_exome() -> None:
     assert LOCAL_STUDY_TYPE == "exome"
+
+
+def test_dispatch_disabled_does_not_access_graph_or_broker(monkeypatch):
+    monkeypatch.setattr(init_pipeline.Env, "get_bool", lambda *_: False)
+    graph, celery = Mock(), Mock()
+    monkeypatch.setattr(init_pipeline, "neo4j", graph)
+    monkeypatch.setattr(init_pipeline, "celery", celery)
+    init_pipeline.main()
+    assert not graph.mock_calls
+    assert not celery.mock_calls
+
+
+def test_dispatch_sends_only_exome_to_p14(monkeypatch):
+    monkeypatch.setattr(init_pipeline.Env, "get_bool", lambda *_: True)
+    graph, celery = Mock(), Mock()
+    monkeypatch.setattr(init_pipeline, "neo4j", graph)
+    monkeypatch.setattr(init_pipeline, "celery", celery)
+    ready = graph.get_instance().Dataset.nodes.filter.return_value.all
+    ready.return_value = [
+        FakeDataset("e", FakeStudy("exome")),
+        FakeDataset("g", FakeStudy("genome")),
+        FakeDataset("u", FakeStudy(None)),
+    ]
+    init_pipeline.main()
+    celery.get_instance().celery_app.send_task.assert_called_once_with(
+        "launch_exome_p14", args=("e",), retry=False
+    )

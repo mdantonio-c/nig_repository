@@ -59,6 +59,7 @@ class Dataset(TimestampedNode):
     status_update = DateTimeProperty()
     error_message = StringProperty()
     joint_analysis = BooleanProperty()
+    exome_reference_id = StringProperty()
 
     # Omics/Parabricks tracking. these are plain properties on the existing Dataset node, not
     # a parallel store. Never exposed directly to end users (see endpoints).
