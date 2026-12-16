@@ -27,5 +27,7 @@ def test_task_ack_and_autoretry_configuration(name: str, late_ack: bool) -> None
                      and isinstance(d.func, ast.Attribute) and d.func.attr == "task")
     options = {k.arg: k.value for k in decorator.keywords}
     assert ast.literal_eval(options["idempotent"]) is late_ack
-    if name != "test_task":
+    if name == "launch_pipeline":
+        assert "autoretry_for" not in options
+    elif name != "test_task":
         assert ast.unparse(options["autoretry_for"]) == "(ConnectionResetError,)"

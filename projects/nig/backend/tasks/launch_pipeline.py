@@ -3,7 +3,7 @@ import re
 import shutil
 from datetime import datetime
 from pathlib import Path
-from typing import List
+from typing import Callable, List, TypeVar
 
 import pytz
 from juan.qc.applybqsr import ApplyBQSR  # type: ignore
@@ -12,6 +12,8 @@ from juan.qc.bwa import Bwa  # type: ignore
 from juan.qc.fastqc import Fastqc  # type: ignore
 from juan.qc.haplotype import HaploType  # type: ignore
 from juan.qc.samsort import SamSort  # type: ignore
+from neo4j.exceptions import ServiceUnavailable
+from neomodel import db
 from nig.endpoints import INPUT_ROOT, OUTPUT_ROOT
 from nig.services.fastq import FASTQ_FILENAME_PATTERN
 from pandas import DataFrame
@@ -23,8 +25,29 @@ from restapi.utilities.logs import log
 from snakemake import snakemake
 
 
+T = TypeVar("T")
+
+
+def _read_after_workflow(read: Callable[[], T]) -> T:
+    # Snakemake can leave the Bolt pool idle for a long time. Neomodel's
+    # set_connection creates a new driver but does not close the old one.
+    url = db.url
+
+    def reconnect() -> None:
+        db.driver.close()
+        db.set_connection(url)
+
+    try:
+        reconnect()
+        return read()
+    except ServiceUnavailable:
+        log.warning("Retrying the post-workflow dataset read with a fresh Bolt driver")
+        reconnect()
+        return read()
+
+
 # Early ACK: local exome runs exceed Redis' one-hour visibility timeout (#86).
-@CeleryExt.task(idempotent=False, autoretry_for=(ConnectionResetError,))
+@CeleryExt.task(idempotent=False)
 def launch_pipeline(
     self: Task[[List[str], str, bool], None],
     dataset_list: List[str],
@@ -162,7 +185,7 @@ def launch_pipeline(
     input_parameter_path = "/code/juan/template_recaldat.log"
     for d in analized_datasets:
         # get the output path
-        dataset = graph.Dataset.nodes.get_or_none(uuid=d)
+        dataset = _read_after_workflow(lambda: graph.Dataset.nodes.get_or_none(uuid=d))
         if not dataset:
             log.warning(f"no dataset with id {d} was found")
             continue
