@@ -13,6 +13,8 @@ from juan.qc.fastqc import Fastqc  # type: ignore
 from juan.qc.haplotype import HaploType  # type: ignore
 from juan.qc.samsort import SamSort  # type: ignore
 from nig.endpoints import INPUT_ROOT, OUTPUT_ROOT
+from nig.services.bolt import read_after_workflow as _read_after_workflow
+from nig.services.fastq import FASTQ_FILENAME_PATTERN
 from pandas import DataFrame
 from restapi.config import DATA_PATH
 from restapi.connectors import neo4j
@@ -22,7 +24,8 @@ from restapi.utilities.logs import log
 from snakemake import snakemake
 
 
-@CeleryExt.task(idempotent=True, autoretry_for=(ConnectionResetError,))
+# Early ACK: local exome runs exceed Redis' one-hour visibility timeout (#86).
+@CeleryExt.task(idempotent=False)
 def launch_pipeline(
     self: Task[[List[str], str, bool], None],
     dataset_list: List[str],
@@ -47,7 +50,7 @@ def launch_pipeline(
     # get the file list from the dataset list
     file_list = []
     # the pattern is check also in the file upload endpoint. This is an additional check
-    pattern = r"([a-zA-Z0-9_-]+)_(R[12]).fastq.gz"
+    pattern = FASTQ_FILENAME_PATTERN
     analized_datasets = []
     for d in dataset_list:
         # get the path of the dataset directory
@@ -160,7 +163,7 @@ def launch_pipeline(
     input_parameter_path = "/code/juan/template_recaldat.log"
     for d in analized_datasets:
         # get the output path
-        dataset = graph.Dataset.nodes.get_or_none(uuid=d)
+        dataset = _read_after_workflow(lambda: graph.Dataset.nodes.get_or_none(uuid=d))
         if not dataset:
             log.warning(f"no dataset with id {d} was found")
             continue
