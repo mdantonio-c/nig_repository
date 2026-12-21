@@ -49,14 +49,32 @@ build-and-test:
             fail() { echo "ERROR: $*" >&2; exit 1; }
 
             # First run only: install the RAPyDo controller in a private venv.
+            # RAPyDo 2.4 targets Python <=3.11: prefer it, and relax the pins that
+            # do not build on newer interpreters (PyYAML 6.0 vs Cython 3, pydantic
+            # v1 vs Python 3.12, bundled pip/setuptools/wheel).
             if ! command -v rapydo >/dev/null; then
                 echo "Installing RAPyDo ${RAPYDO_VERSION}"
-                python3 -m venv "$HOME/.local/rapydo-venv"
-                "$HOME/.local/rapydo-venv/bin/pip" install "git+https://github.com/rapydo/do.git@${RAPYDO_VERSION}"
+                PY=""
+                for c in python3.10 python3.11 python3; do
+                    if command -v "$c" >/dev/null; then PY="$c"; break; fi
+                done
+                [ -n "$PY" ] || fail "python3 not found on the runner"
+                RAPYDO_TMP="$(mktemp -d)"
+                git clone --quiet --depth 1 --branch "$RAPYDO_VERSION" https://github.com/rapydo/do.git "$RAPYDO_TMP/do"
+                grep -Ev '^(pip|setuptools|wheel)==' "$RAPYDO_TMP/do/requirements.txt" \
+                    | sed -e 's/^PyYAML==.*/PyYAML>=6.0.1/' -e 's/^pydantic==.*/pydantic>=1.10.11,<2/' \
+                    > "$RAPYDO_TMP/requirements.txt"
+                rm -rf "$HOME/.local/rapydo-venv"
+                "$PY" -m venv "$HOME/.local/rapydo-venv"
+                "$HOME/.local/rapydo-venv/bin/pip" install --upgrade pip setuptools wheel
+                "$HOME/.local/rapydo-venv/bin/pip" install -r "$RAPYDO_TMP/requirements.txt"
+                "$HOME/.local/rapydo-venv/bin/pip" install --no-deps "$RAPYDO_TMP/do"
+                rm -rf "$RAPYDO_TMP"
                 mkdir -p "$HOME/.local/bin"
                 ln -sf "$HOME/.local/rapydo-venv/bin/rapydo" "$HOME/.local/bin/rapydo"
             fi
             command -v rapydo >/dev/null || fail "rapydo installation failed"
+            rapydo --version || fail "rapydo does not start"
 
             # First run only: create the persistent checkout on the pipeline branch.
             FIRST_RUN=0
