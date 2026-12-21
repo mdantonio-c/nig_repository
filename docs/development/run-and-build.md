@@ -74,8 +74,17 @@ non interrompere una pipeline in corso.
 - Le definizioni CI sono in [.github/workflows](../../.github/workflows):
   backend, frontend e Cypress. Non costituiscono CD o prova di un run riuscito.
 - Il remoto canonico è GitLab. Le definizioni GitHub derivano dal mirror CI;
-  non è presente una pipeline GitLab versionata. Verificare i risultati effettivi
-  prima di usarli come criterio di rilascio.
+  [.gitlab-ci.yml](../../.gitlab-ci.yml) contiene solo il deploy **dev**
+  (Docker Compose, runner con tag `nig-dev`, branch `dev`); main/prod (Swarm)
+  non è ancora automatizzato. Verificare i risultati effettivi prima di usarli
+  come criterio di rilascio.
+- Il job dev richiede il bootstrap di §1 già eseguito sulla VM (checkout
+  persistente, RAPyDo 2.4, `.projectrc` configurato, dati e HPO caricati; in
+  modalità development anche `restapi launch`, che il job riavvia in modo
+  detached solo se non è in esecuzione). Il job aggiorna il checkout in
+  fast-forward ed esegue `rapydo pull/build/start`; non usa `init --force`,
+  `--destroy` né `docker compose down`. Percorso del checkout: variabile CI
+  `NIG_DEV_DIR` (default `$HOME/nig-repository` dell'utente del runner).
 - Un nuovo deploy **non** si riduce a ripetere il primo avvio: servono revisione
   target, personalizzazioni salvate, backup e migrazioni approvate. Vedere
   [vincoli di rilascio](../security/open-questions.md).
