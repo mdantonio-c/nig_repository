@@ -75,13 +75,19 @@ non interrompere una pipeline in corso.
   backend, frontend e Cypress. Non costituiscono CD o prova di un run riuscito.
 - Il remoto canonico è GitLab. Le definizioni GitHub derivano dal mirror CI;
   [.gitlab-ci.yml](../../.gitlab-ci.yml) contiene solo il deploy **dev**
-  (Docker Compose, runner con tag `nig-dev`, branch `dev`); main/prod (Swarm)
+  (Docker Compose, runner con tag `nig-dev`, branch `dev` e `CI_CD_branch`); main/prod (Swarm)
   non è ancora automatizzato. Verificare i risultati effettivi prima di usarli
   come criterio di rilascio.
-- Il job dev richiede il bootstrap di §1 già eseguito sulla VM (checkout
-  persistente, RAPyDo 2.4, `.projectrc` configurato, dati e HPO caricati; in
-  modalità development anche `restapi launch`, che il job riavvia in modo
-  detached solo se non è in esecuzione). Il job aggiorna il checkout in
+- Il job dev, alla prima esecuzione, installa RAPyDo (`RAPYDO_VERSION`, versione
+  del controller, non un branch di nig) in un venv dell'utente del runner, clona
+  il branch della pipeline nel checkout persistente ed esegue `rapydo init`
+  una sola volta (marker `.git/nig-init-done`): `init` genera `.projectrc` con
+  credenziali casuali, a meno che la variabile CI/CD di tipo file
+  `NIG_PROJECTRC` ne fornisca uno; `NIG_HOSTNAME` imposta l'hostname. Non va
+  ripetuto: rigenererebbe password già usate dai database. HPO
+  (e in modalità development `restapi launch`, che il job riavvia in modo
+  detached solo se non è in esecuzione) va caricato a parte. Nelle esecuzioni
+  successive il job aggiorna il checkout in
   fast-forward ed esegue `rapydo pull/build/start`; non usa `init --force`,
   `--destroy` né `docker compose down`. Percorso del checkout: variabile CI
   `NIG_DEV_DIR` (default `$HOME/nig-repository` dell'utente del runner).
