@@ -31,7 +31,8 @@ class ExomeReference:
     def joint_settings(self, output_root: Path, workflows: Path) -> Dict[str, Any]:
         from .joint_analysis import load_joint_settings
 
-        settings = load_joint_settings(workflows / "joint.yaml", "exome")
+        key = "legacy_exome" if self.reference_id == LEGACY_ID else "exome"
+        settings = load_joint_settings(workflows / "joint.yaml", key)
         if self.reference_id == LEGACY_ID:
             return settings
         root = output_root / "joint" / "exome" / f"ref-{self.reference_id}"

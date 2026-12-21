@@ -12,6 +12,18 @@
 # Use a single interval list sorted as the FASTA .dict: GATK intersects
 # multiple -L arguments.
 exome:
+  reference_id: "nig-grch38p14-dbsnp157-chr-v1"
+  fasta: "/resources/reference-bundles/nig-grch38p14-dbsnp157-chr-v1/bundle/Homo_sapiens_GRCh38.p14_nig_chr.fasta"
+  intervals: "/resources/reference-bundles/nig-grch38p14-dbsnp157-chr-v1/bundle/wgs_calling_regions.grch38p14_nig_chr.interval_list"
+  workspace: "/data/output/joint/exome/ordinary/ref-nig-grch38p14-dbsnp157-chr-v1/gatk_db"
+  genotype_dir: "/data/output/joint/exome/ordinary/ref-nig-grch38p14-dbsnp157-chr-v1/gatk_genotype_gvcf"
+  filtered_dir: "/data/output/joint/exome/ordinary/ref-nig-grch38p14-dbsnp157-chr-v1/gatk_filtered_multisamples"
+  java_heap: "-Xmx8g -Xms512m"
+  reader_threads: 2
+  batch_size: 50
+  annotations: ["StandardAnnotation", "StandardHCAnnotation", "AS_StandardAnnotation"]
+  allow_unmarked_workspace: false
+legacy_exome:
   # label of the legacy bundle (no manifest/checksums exist for it)
   reference_id: "nig-legacy-grch38p12-dbsnp154-v0"
   fasta: "/resources/genome/Homo_sapiens_assembly38.fasta"

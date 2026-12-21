@@ -62,29 +62,51 @@ Sorgenti: [servizi Omics](../../projects/nig/backend/services/omics),
 ## 4. Joint ordinaria e recupero
 
 [init_joint_analysis.py](../../projects/nig/backend/scripts/init_joint_analysis.py)
-separa le coorti per tipo. Il task
+si avvia solo a mano, una coorte per volta. Nel backend, con l'utente
+applicativo, eseguire il preflight e rieseguirlo con i soli UUID approvati:
+
+```bash
+python3 -m nig.scripts.init_joint_analysis --study-type exome
+python3 -m nig.scripts.init_joint_analysis --study-type exome --dataset "$UUID_A" --dataset "$UUID_B" --submit
+```
+
+Per Genome usare `--study-type genome`. L'invio e il consumo richiedono
+rispettivamente `JOINT_EXOME_ENABLE=1` o `JOINT_GENOME_ENABLE=1` per il tipo
+scelto; entrambi sono spenti per default. Il preflight non invia nulla anche
+con flusso abilitato. Il task
 [launch_joint_analysis](../../projects/nig/backend/tasks/launch_joint_analysis.py)
 scrive `joint.csv` e `joint_run.yaml`, poi esegue
 GenomicsDBImport → GenotypeGVCFs → VariantFiltration.
 [joint.yaml](../../projects/nig/backend/snakemake/joint.yaml) definisce reference,
-workspace, output e risorse per tipo; exome legacy e genome non si mescolano.
+workspace, output e risorse per tipo. Joint ordinaria ammette solo nuove
+pubblicazioni compatibili p14, mai gVCF legacy. Il workspace Exome ordinario
+è separato anche da quello della procedura amministrativa create-only.
 
-- Coorte, marker e workspace vengono controllati prima di creare il job.
+- Servono singola completata, provenienza compatibile, gVCF/indice pubblicati
+  e un campione non ancora nel callset. In creazione servono almeno due campioni
+  distinti; senza nuovi campioni non si accoda nulla.
+- Il comando prenota il workspace sul filesystem condiviso prima di accodare;
+  il worker verifica la prenotazione e gli input prima di scrivere.
+- Configurare `JOINT_GATK_TMP_ROOT` (default `/var/tmp`) su storage locale
+  scrivibile, eseguibile e dimensionato. GenomicsDB carica da lì librerie
+  native; non usare un mount `noexec` e non cambiare le opzioni NFS per questo.
 - Esito su `JointAnalysisJob`: `RUNNING → COMPLETED / ERROR`. `False` da Snakemake
   è un errore; se Neo4j non salva l'errore, il job può restare `RUNNING` da riconciliare.
 - Stesso ID già completato: nessuna riesecuzione. Job esistente con altro stato
   o storico non classificato: blocco, non falso successo.
-- `Dataset.joint_analysis` significa “lanciata”, non “riuscita”. Lo stato
-  per-campione non viene cambiato dalla Joint.
+- `Dataset.joint_analysis` è un indicatore storico, non una prova di successo:
+  verificare job e output. Lo stato per-campione non cambia.
 
 I quattro task lunghi (`launch_pipeline`, `launch_joint_analysis`,
 `omics_run_batch`, `omics_fetch_results`) usano early ACK: evita la riconsegna
 Redis per durata, **non** garantisce ripresa dopo crash o assenza di retry applicativi.
-Un errore dopo la creazione del job Joint non viene ritentato automaticamente.
-Prima di un recupero: fermare i producer pertinenti, verificare worker/coda,
-riconciliare grafo, file e checkpoint remoti; ripristinare solo da backup coerente
-e con autorizzazione. Nuovo ID non significa workspace sicuro: nessun rollback
-automatico né lock distribuito è fornito dalla Joint ordinaria.
+Prima di un update, predisporre un checkpoint coerente di workspace, marker,
+output e riferimenti del job. In caso di errore o invio incerto la prenotazione
+resta: un nuovo ID non è un recupero. Fermare gli invii per quel tipo, verificare
+che il task proprietario non sia in coda, riservato o in esecuzione e riconciliare
+grafo e file. Ripristinare gli artefatti interessati solo da un checkpoint
+verificato; rilasciare la sola prenotazione interessata dopo verifica e
+approvazione, quindi fare un nuovo preflight. Nessun rollback o sblocco automatico.
 
 ## 5. Diagnosi senza modificare dati
 

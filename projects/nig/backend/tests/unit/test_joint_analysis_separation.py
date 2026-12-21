@@ -6,11 +6,9 @@ from typing import Any, List, Optional
 import nig
 import pytest
 import yaml
-from nig.scripts.init_joint_analysis import joint_cohorts
 from nig.services.joint_analysis import (
     JointAnalysisSelectionError,
     JointDataset,
-    exome_joint_entries,
     genome_joint_entry,
     joint_workdir,
     load_joint_settings,
@@ -77,43 +75,11 @@ def test_workdirs_are_namespaced_by_study_type(tmp_path: Any) -> None:
     assert genome.parts[-2] == "genome"
 
 
-# --- J1: init script, one task per study type ------------------------------
-
-
-def test_init_sends_only_exome_when_genome_flag_is_off() -> None:
-    datasets = [Dataset("e1", "exome"), Dataset("g1", "genome"), Dataset("e2", "exome")]
-
-    assert joint_cohorts(datasets, genome_enabled=False) == {"exome": ["e1", "e2"]}
-
-
-def test_init_sends_one_cohort_per_type_when_genome_flag_is_on() -> None:
-    datasets = [Dataset("e1", "exome"), Dataset("g1", "genome")]
-
-    assert joint_cohorts(datasets, genome_enabled=True) == {
-        "exome": ["e1"],
-        "genome": ["g1"],
-    }
-
-
-def test_init_omits_empty_cohorts_and_applies_the_limit() -> None:
-    datasets = [Dataset("e1", "exome"), Dataset("e2", "exome"), Dataset("g1", "genome")]
-
-    assert joint_cohorts(datasets, genome_enabled=True, limit=2) == {
-        "exome": ["e1", "e2"]
-    }
-    assert joint_cohorts([], genome_enabled=True) == {}
-
-
-def test_init_fails_closed_on_untyped_dataset() -> None:
-    with pytest.raises(JointAnalysisSelectionError):
-        joint_cohorts([Dataset("e1", "exome"), Dataset("x", None)], genome_enabled=True)
-
-
 # --- J5/J7: per-type settings ------------------------------------------------
 
 
 def test_exome_settings_keep_the_legacy_joint_unchanged() -> None:
-    exome = load_joint_settings(JOINT_YAML, "exome")
+    exome = load_joint_settings(JOINT_YAML, "legacy_exome")
 
     assert exome["reference_id"] == "nig-legacy-grch38p12-dbsnp154-v0"
     assert exome["fasta"] == "/resources/genome/Homo_sapiens_assembly38.fasta"
@@ -215,21 +181,6 @@ def test_incomplete_workspace_is_refused(tmp_path: Path) -> None:
 
 
 # --- J2/J3: explicit gVCF paths ----------------------------------------------
-
-
-def test_exome_entries_keep_the_local_gvcf_layout(tmp_path: Path) -> None:
-    input_dir = tmp_path / "input"
-    input_dir.mkdir()
-    for name in ("S1_R1.fastq.gz", "S1_R2.fastq.gz", "S10_R1.fastq.gz", "notes.txt"):
-        (input_dir / name).touch()
-    output_dir = tmp_path / "output"
-
-    entries = exome_joint_entries(Dataset("d1", "exome"), input_dir, output_dir)
-
-    assert sorted(entries, key=lambda e: e.sample) == [
-        JointDataset("d1", "S1", output_dir / "gatk_gvcf/S1_sort_nodup.g.vcf.gz", "exome"),
-        JointDataset("d1", "S10", output_dir / "gatk_gvcf/S10_sort_nodup.g.vcf.gz", "exome"),
-    ]
 
 
 class Artifact:
