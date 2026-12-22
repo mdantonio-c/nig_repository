@@ -1,29 +1,29 @@
 import os
 import shutil
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from typing import List, Optional
 
-from nig.endpoints import INPUT_ROOT, OUTPUT_ROOT
+from nig.endpoints import OUTPUT_ROOT
 from nig.services.joint_analysis import (
-    JOINT_CONFIG_FILE,
     JOINT_MANIFEST_FILE,
     JOINT_RUN_CONFIG_FILE,
     JointAnalysisSelectionError,
-    JointDataset,
-    exome_joint_entries,
-    genome_joint_enabled,
-    genome_joint_entry,
+    joint_enabled,
     joint_workdir,
-    load_joint_settings,
-    require_homogeneous,
-    workspace_update_mode,
+    ordinary_joint_settings,
+    plan_joint,
+    release_joint,
+    start_joint,
     write_joint_manifest,
     write_joint_run_config,
     write_reference_marker,
 )
+from nig.snakemake.joint_inputs import imported_samples
 from restapi.config import DATA_PATH
 from restapi.connectors import neo4j
 from restapi.connectors.celery import CeleryExt, Task
+from restapi.env import Env
 from restapi.utilities.logs import log
 from snakemake import snakemake
 
@@ -54,113 +54,90 @@ def launch_joint_analysis(
             f"Joint job {task_id} already exists; inspect it before manual recovery"
         )
 
-    # validate the whole cohort before creating anything (fail closed)
-    if study_type is None:
-        raise JointAnalysisSelectionError("Joint analysis requires a study type")
-    datasets = []
-    for d in dataset_list:
-        dataset = graph.Dataset.nodes.get_or_none(uuid=d)
-        if dataset is None:
-            raise JointAnalysisSelectionError(f"Dataset {d} not found")
-        datasets.append(dataset)
-    require_homogeneous(datasets, study_type)
-    if study_type == "genome" and not genome_joint_enabled():
-        raise JointAnalysisSelectionError(
-            "JOINT_GENOME_ENABLE is off, genome joint analysis not executed"
-        )
-
-    settings = load_joint_settings(SNAKEMAKE_DIR.joinpath(JOINT_CONFIG_FILE), study_type)
+    if study_type is None or not joint_enabled(study_type):
+        raise JointAnalysisSelectionError("Joint flow disabled or unspecified")
+    if snakefile != "Joint_samples.smk" or force:
+        raise JointAnalysisSelectionError("Unsupported ordinary Joint invocation")
+    if not dataset_list or len(dataset_list) != len(set(dataset_list)):
+        raise JointAnalysisSelectionError("Joint requires distinct, explicitly reviewed datasets")
+    settings = ordinary_joint_settings(SNAKEMAKE_DIR, study_type)
     reference_id = settings["reference_id"]
     workspace = Path(settings["workspace"])
-    update = workspace_update_mode(
-        workspace, reference_id, settings["allow_unmarked_workspace"]
-    )
-
-    # gVCF of every sample, with its explicit path
-    entries: List[JointDataset] = []
-    analysed = []
-    for dataset in datasets:
-        if study_type == "genome":
-            entries.append(genome_joint_entry(dataset))
-            analysed.append(dataset)
-            continue
-        # get the path of the dataset directory
-        owner = dataset.ownership.single()
-        group = owner.belongs_to.single()
-        study = dataset.parent_study.single()
-        datasetDirectory = INPUT_ROOT.joinpath(group.uuid, study.uuid, dataset.uuid)
-        # check if the directory exists
-        if not datasetDirectory.exists():
-            # an error should be raised?
-            log.warning("Folder for dataset {} not found", dataset.uuid)
-            continue
-        output_path = OUTPUT_ROOT.joinpath(datasetDirectory.relative_to(INPUT_ROOT))
-        entries.extend(exome_joint_entries(dataset, datasetDirectory, output_path))
-        analysed.append(dataset)
-
-    # create a job node related to the task
-    job = graph.JointAnalysisJob(
-        uuid=task_id,
-        study_type=study_type,
-        reference_id=reference_id,
-        status="RUNNING",
-        error_message=None,
-    ).save()
+    start_joint(workspace, task_id)
+    try:
+        datasets = []
+        for d in dataset_list:
+            dataset = graph.Dataset.nodes.get_or_none(uuid=d)
+            if dataset is None:
+                raise JointAnalysisSelectionError(f"Dataset {d} not found")
+            datasets.append(dataset)
+        update, entries, skipped = plan_joint(datasets, study_type, OUTPUT_ROOT, settings)
+        if skipped or not entries or (not update and len(entries) < 2):
+            raise JointAnalysisSelectionError("Reviewed Joint inputs changed after submission")
+        expected = {entry.sample for entry in entries}
+        if update:
+            expected.update(imported_samples(workspace / "callset.json"))
+        job = graph.JointAnalysisJob(
+            uuid=task_id,
+            study_type=study_type,
+            reference_id=reference_id,
+            status="RUNNING",
+            error_message=None,
+        ).save()
+    except ConnectionResetError as exc:
+        raise RuntimeError("Joint reservation started; inspect before recovery") from exc
 
     try:
-        # exome keeps its historical location
-        if study_type == "exome":
-            wrkdir = DATA_PATH.joinpath("jobs", task_id)
-        else:
-            wrkdir = joint_workdir(DATA_PATH, task_id, study_type)
-        wrkdir.mkdir(parents=True, exist_ok=True)
+        wrkdir = joint_workdir(DATA_PATH, task_id, study_type)
+        wrkdir.mkdir(parents=True)
         for snk_file in SNAKEMAKE_DIR.glob("*"):
             if snk_file.is_file():
                 shutil.copy(snk_file, wrkdir)
 
-        tmp_dir = wrkdir.joinpath("tmp")
-        tmp_dir.mkdir(exist_ok=True)
-
-        for dataset in analysed:
-            # Historical launch flag, not proof of workflow success.
-            dataset.joint_analysis = True
-            dataset.job.connect(job)
-            dataset.save()
-
         manifest = wrkdir.joinpath(JOINT_MANIFEST_FILE)
         write_joint_manifest(entries, manifest)
         run_config = wrkdir.joinpath(JOINT_RUN_CONFIG_FILE)
-        write_joint_run_config(settings, study_type, update, run_config)
         log.info("*************************************")
         log.info("New file {} is now created", manifest)
         log.info("Total Number Of gVCF identified:{}\n", len(entries))
 
-        if not update:
-            write_reference_marker(workspace, reference_id)
-
         config = [wrkdir.joinpath("config.yaml"), run_config]
-        cores = os.cpu_count()
+        cores = min(os.cpu_count() or 1, settings["reader_threads"])
         log.info(
             "Calling Snakemake with {} cores, forceall {}, update {}, reference {}",
             cores,
-            force,
+            update,
             update,
             reference_id,
         )
         snakefile_path = wrkdir.joinpath(snakefile)
-        succeeded = snakemake(
-            snakefile_path,
-            cores=cores,
-            workdir=wrkdir,
-            configfiles=config,
-            forceall=force,
-            keepgoing=True,
-            force_incomplete=True,
-            lock=False,
-        )
+        # GenomicsDB extracts and loads a native library from its GATK temp
+        # directory; jobs/output may be permanently mounted noexec on NFS.
+        with TemporaryDirectory(prefix="nig-joint-", dir=Env.get("JOINT_GATK_TMP_ROOT", "/var/tmp")) as tmp:
+            write_joint_run_config(dict(settings, tmp_dir=tmp), study_type, update, run_config)
+            succeeded = snakemake(
+                snakefile_path,
+                cores=cores,
+                workdir=wrkdir,
+                configfiles=config,
+                forceall=update,
+            )
         if not succeeded:
             raise RuntimeError("Snakemake reported an unsuccessful workflow")
 
+        imported = imported_samples(workspace / "callset.json")
+        final = Path(settings["filtered_dir"]) / "multisample_filtered_vars.vcf"
+        with final.open() as stream:
+            header = next((line for line in stream if line.startswith("#CHROM\t")), "")
+        samples = header.rstrip("\n").split("\t")[9:]
+        if imported != expected or sorted(samples) != sorted(expected):
+            raise RuntimeError("Joint output and workspace samples do not agree")
+        if not update:
+            write_reference_marker(workspace, reference_id)
+        for dataset in datasets:
+            dataset.joint_analysis = True
+            dataset.job.connect(job)
+            dataset.save()
         job.status = "COMPLETED"
         job.save()
     except Exception as exc:
@@ -181,6 +158,7 @@ def launch_joint_analysis(
             log.error("Unable to persist failure for joint job {}", task_id)
         raise RuntimeError(message) from exc
 
+    release_joint(workspace, task_id)
     log.info(f"job {task_id} completed")
 
     return None

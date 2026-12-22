@@ -15,6 +15,91 @@ from restapi.tests import API_URI, BaseTests, FlaskClient
 
 class TestApp(BaseTests):
     @pytest.mark.skipif(os.getenv("NIG_CUTOVER_WORKER_FIXTURE") != "1", reason="isolated p14 worker fixture")
+    @pytest.mark.filterwarnings("ignore:.*coroutine.*deprecated:DeprecationWarning")
+    def test_manual_joint_via_private_broker(self, client, faker, test_env, tmp_path, monkeypatch, capsys):
+        import shutil
+        import subprocess
+        import sys
+
+        import yaml
+        from celery.contrib.testing.worker import start_worker
+        from nig.scripts import init_joint_analysis as command
+        from nig.services.joint_analysis import reservation_path
+        from nig.snakemake.joint_inputs import imported_samples
+        from nig.tasks import launch_joint_analysis as worker
+        from restapi.connectors.celery.worker import celery_app as queue
+
+        _, _, _, _, group, _, owner, _, _, study_id, _ = test_env.setup(study=True)
+        graph = neo4j.get_instance()
+        workflows = tmp_path / "workflows"
+        shutil.copytree("/snakemake", workflows)
+        config_file = workflows / "joint.yaml"
+        config = yaml.safe_load(config_file.read_text())
+        root = tmp_path / "ordinary-joint"
+        config["exome"].update(workspace=str(root / "db"), genotype_dir=str(root / "genotype"),
+                               filtered_dir=str(root / "filtered"), java_heap="-Xmx2g -Xms256m")
+        config_file.write_text(yaml.safe_dump(config))
+        for module in (command, worker):
+            monkeypatch.setattr(module, "SNAKEMAKE_DIR", workflows)
+            monkeypatch.setattr(module, "joint_enabled", lambda kind: kind == "exome")
+        uuids = []
+        for sample in ("JointBrokerA", "JointBrokerB"):
+            response = client.post(f"{API_URI}/study/{study_id}/datasets", headers=owner,
+                                   json={"name": faker.pystr(), "description": faker.pystr()})
+            assert response.status_code == 200
+            uuid = self.get_content(response)
+            relative = Path(group, study_id, uuid)
+            fastq = INPUT_ROOT / relative / f"{sample}_R1.fastq.gz"
+            fastq.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile("/tmp/cutover-synthetic.fastq.gz", fastq)
+            dataset = graph.Dataset.nodes.get(uuid=uuid)
+            dataset.status = "UPLOAD COMPLETED"
+            dataset.save()
+            uuids.append(uuid)
+
+        with start_worker(queue, pool="solo", perform_ping_check=False, shutdown_timeout=120):
+            for uuid in uuids:
+                queue.send_task("launch_exome_p14", args=(uuid,)).get(timeout=110)
+        args = ["--study-type", "exome", "--dataset", uuids[0], "--dataset", uuids[1]]
+        assert "launch_joint_analysis" in queue.tasks
+        assert command.main(args) == 0
+        assert command.main([*args, "--submit"]) == 0
+        receipt = json.loads(capsys.readouterr().out.splitlines()[-1])
+        task_id = receipt["submitted_task_id"]
+        worker_code = """
+import sys
+from pathlib import Path
+from nig.tasks import launch_joint_analysis as joint
+from restapi.connectors import celery as connector
+from restapi.connectors.celery.worker import celery_app
+joint.SNAKEMAKE_DIR = Path(sys.argv[1])
+connector.TESTING = False
+celery_app.worker_main(['worker', '--pool=prefork', '--concurrency=1', '-Q', 'celery', '--loglevel=INFO'])
+"""
+        worker_log = tmp_path / "worker.log"
+        with worker_log.open("w") as output:
+            process = subprocess.Popen([sys.executable, "-c", worker_code, str(workflows)], stdout=output,
+                                       stderr=subprocess.STDOUT, env=dict(os.environ, JOINT_EXOME_ENABLE="1"))
+            try:
+                queue.AsyncResult(task_id).get(timeout=60)
+            except Exception as exc:
+                import_log = Path("/data/jobs/joint/exome") / task_id / "genomicsdb-import.log"
+                details = import_log.read_text()[-6000:] if import_log.is_file() else worker_log.read_text()[-6000:]
+                raise AssertionError(details) from exc
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+        assert graph.JointAnalysisJob.nodes.get(uuid=task_id).status == "COMPLETED"
+        assert imported_samples(root / "db" / "callset.json") == {"JointBrokerA", "JointBrokerB"}
+        assert not reservation_path(root / "db").exists()
+        assert command.main([*args, "--submit"]) == 0
+        assert "submitted_task_id" not in capsys.readouterr().out
+
+    @pytest.mark.skipif(os.getenv("NIG_CUTOVER_WORKER_FIXTURE") != "1", reason="isolated p14 worker fixture")
     def test_api_download_worker_p14(self, client, faker, test_env):
         import gzip
 

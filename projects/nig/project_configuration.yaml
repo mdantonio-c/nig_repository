@@ -28,7 +28,9 @@ variables:
     OMICS_ENABLE: 0
     # genome joint analysis stays off until validated on real Omics gVCFs
     # (Step 7.5): with 0 only the exome joint is sent
+    JOINT_EXOME_ENABLE: 0
     JOINT_GENOME_ENABLE: 0
+    JOINT_GATK_TMP_ROOT: /var/tmp
     OMICS_API_URL: https://omics.cineca.it/api/v1/
     OMICS_REFERENCE_VERSION: hg38
     OMICS_PIPELINE: nig/germline
