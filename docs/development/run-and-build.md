@@ -88,8 +88,12 @@ non interrompere una pipeline in corso.
   (e in modalità development `restapi launch`, che il job riavvia in modo
   detached solo se non è in esecuzione) va caricato a parte. Nelle esecuzioni
   successive il job aggiorna il checkout in
-  fast-forward ed esegue `rapydo pull/build/start`; non usa `init --force`,
-  `--destroy` né `docker compose down`. Percorso del checkout: variabile CI
+  fast-forward ed esegue `rapydo start`; non usa `init --force`,
+  `--destroy` né `docker compose down`. L'immagine `nig/backend` non viene
+  scaricata né costruita: se manca in Docker, il job la carica con
+  `docker load` da `NIG_IMAGE_DIR/NIG_IMAGE_TAR` sulla VM (default
+  `/home/shared/nig-image.Jl6XFBsj/nig-backend-2.4.tar.gz`), dopo aver
+  verificato `SHA256SUMS`. Percorso del checkout: variabile CI
   `NIG_DEV_DIR` (default `$HOME/nig-repository` dell'utente del runner).
 - Un nuovo deploy **non** si riduce a ripetere il primo avvio: servono revisione
   target, personalizzazioni salvate, backup e migrazioni approvate. Vedere
